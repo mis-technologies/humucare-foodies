@@ -86,9 +86,94 @@ function getNumber($length = 8) {
     return $randomString;
 }
 
-/** True when uploads should go to S3 rather than the local public/ disk. */
+/**
+ * Which remote object store is in use: 's3', 'marvx', or null for the local
+ * public/ disk.
+ */
+function storageDriver() {
+    $driver = config('filesystems.default');
+
+    return in_array($driver, ['s3', 'marvx'], true) ? $driver : null;
+}
+
+/**
+ * True when uploads go to a remote object store rather than the local public/
+ * disk. Kept under its original name because every caller already branches on
+ * it; it now covers MarvX as well as S3.
+ */
 function usesS3Storage() {
-    return config('filesystems.default') === 's3';
+    return storageDriver() !== null;
+}
+
+function marvxClient() {
+    static $client = null;
+
+    if ($client === null) {
+        $client = new \App\Services\Marvx\MarvxClient();
+    }
+
+    return $client;
+}
+
+/* -------------------------------------------------------------------
+   Remote storage, one entry point per operation.
+
+   MarvX is not S3-compatible, so Storage::disk() cannot serve both. These
+   four functions are the only place that knows which store is active;
+   everything else above and below calls them.
+   ------------------------------------------------------------------- */
+
+function remotePut($path, $contents, $mime = null) {
+    if (storageDriver() === 'marvx') {
+        $result = marvxClient()->putFile($path, $contents, $mime);
+
+        if (!$result['ok']) {
+            \Log::error('MarvX upload failed for ' . $path . ' (HTTP ' . $result['status'] . '): ' . $result['body']);
+        }
+
+        return $result['ok'];
+    }
+
+    return Storage::disk('s3')->put($path, $contents);
+}
+
+function remoteExists($path) {
+    try {
+        if (storageDriver() === 'marvx') {
+            return marvxClient()->fileExists($path);
+        }
+
+        return Storage::disk('s3')->exists($path);
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+
+function remoteDelete($path) {
+    try {
+        if (storageDriver() === 'marvx') {
+            return marvxClient()->deleteFile($path);
+        }
+
+        if (Storage::disk('s3')->exists($path)) {
+            return Storage::disk('s3')->delete($path);
+        }
+    } catch (\Throwable $e) {
+        // deleting a missing object must never break the caller
+    }
+
+    return false;
+}
+
+/** Public URL for an object in whichever store is active. */
+function remoteUrl($path) {
+    $path = ltrim($path, '/');
+
+    if (storageDriver() === 'marvx') {
+        return marvxClient()->publicUrl($path);
+    }
+
+    return rtrim((string) config('filesystems.disks.s3.url'), '/') . '/' . $path;
 }
 
 //moveable
@@ -108,12 +193,12 @@ function uploadImage($file, $location, $size = null, $old = null, $thumb = null)
             $image->resize($size[0], $size[1]);
         }
         // no ACL: the bucket has ACLs disabled and serves via bucket policy
-        Storage::disk('s3')->put($location . '/' . $filename, (string) $image->encode($ext));
+        remotePut($location . '/' . $filename, (string) $image->encode($ext), 'image/' . $ext);
 
         if ($thumb) {
             $thumb = explode('x', $thumb);
             $t = Image::make($file)->resize($thumb[0], $thumb[1]);
-            Storage::disk('s3')->put($location . '/thumb_' . $filename, (string) $t->encode($ext));
+            remotePut($location . '/thumb_' . $filename, (string) $t->encode($ext), 'image/' . $ext);
         }
         return $filename;
     }
@@ -147,7 +232,7 @@ function uploadFile($file, $location, $size = null, $old = null) {
         if ($old) {
             removeFile($location . '/' . $old);
         }
-        Storage::disk('s3')->put($location . '/' . $filename, file_get_contents($file->getRealPath()));
+        remotePut($location . '/' . $filename, file_get_contents($file->getRealPath()), $file->getMimeType());
         return $filename;
     }
 
@@ -173,14 +258,7 @@ function makeDirectory($path) {
 
 function removeFile($path) {
     if (usesS3Storage()) {
-        try {
-            if (Storage::disk('s3')->exists($path)) {
-                return Storage::disk('s3')->delete($path);
-            }
-        } catch (\Throwable $e) {
-            // deleting a missing object must never break the caller
-        }
-        return false;
+        return remoteDelete($path);
     }
     return file_exists($path) && is_file($path) ? @unlink($path) : false;
 }
@@ -541,14 +619,17 @@ function getImage($image, $size = null, $isAvatar = false) {
         return asset($image);
     }
 
-    // 2) uploaded to S3. Only build a URL for a real filename (has an
-    //    extension) — a bare directory path means "no image set" and should
-    //    fall through to the placeholder. No per-image S3 API call is made.
+    // 2) uploaded to the remote store (S3 or MarvX). Only build a URL for a
+    //    real filename (has an extension) — a bare directory path means "no
+    //    image set" and should fall through to the placeholder. No per-image
+    //    API call is made, so this stays cheap on a listing page.
     if (usesS3Storage()) {
         $base = $image ? basename($image) : '';
-        $s3Url = config('filesystems.disks.s3.url');
-        if ($base !== '' && strpos($base, '.') !== false && $s3Url) {
-            return rtrim($s3Url, '/') . '/' . ltrim($image, '/');
+        if ($base !== '' && strpos($base, '.') !== false) {
+            $url = remoteUrl($image);
+            if (trim($url, '/') !== '') {
+                return $url;
+            }
         }
     }
 
@@ -1178,7 +1259,7 @@ function storeBrandImage($image, $filename) {
     $dir = imagePath()['logoIcon']['path'];
 
     if (usesS3Storage()) {
-        Storage::disk('s3')->put($dir . '/' . $filename, (string) $image->encode('png'));
+        remotePut($dir . '/' . $filename, (string) $image->encode('png'), 'image/png');
     } else {
         if (!file_exists($dir)) {
             mkdir($dir, 0755, true);
@@ -1207,7 +1288,7 @@ function brandImage($filename) {
             3600,
             function () use ($path) {
                 try {
-                    return Storage::disk('s3')->exists($path);
+                    return remoteExists($path);
                 } catch (\Throwable $e) {
                     return false;
                 }
@@ -1215,7 +1296,7 @@ function brandImage($filename) {
         );
 
         if ($exists) {
-            return rtrim(config('filesystems.disks.s3.url'), '/') . '/' . $path;
+            return remoteUrl($path);
         }
     }
 
@@ -1235,7 +1316,7 @@ function fileUrl($path) {
     }
 
     if (usesS3Storage()) {
-        return rtrim(config('filesystems.disks.s3.url'), '/') . '/' . $path;
+        return remoteUrl($path);
     }
 
     return asset($path);

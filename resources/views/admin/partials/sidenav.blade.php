@@ -236,6 +236,14 @@
                         </ul>
                     </div>
                 </li>
+                <li class="sidebar-menu-item {{ menuActive('admin.storage.index') }}">
+                    <a href="{{ route('admin.storage.index') }}" class="nav-link"
+                        data-default-url="{{ route('admin.storage.index') }}">
+                        <i class="menu-icon las la-database"></i>
+                        <span class="menu-title">@lang('Storage & Migration')</span>
+                    </a>
+                </li>
+
                 <li class="sidebar-menu-item {{ menuActive('admin.homepage.video') }}">
                     <a href="{{ route('admin.homepage.video') }}" class="nav-link"
                         data-default-url="{{ route('admin.homepage.video') }}">

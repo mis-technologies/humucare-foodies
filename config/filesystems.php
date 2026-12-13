@@ -52,6 +52,26 @@ return [
             'endpoint' => env('AWS_ENDPOINT'),
         ],
 
+        /*
+         * MarvX object storage. Not an S3-compatible endpoint — it has its own
+         * REST API and bearer-token auth — so it is served by App\Services\Marvx
+         * rather than Laravel's s3 driver.
+         *
+         * public_url is the bucket's own address, which MarvX returns when the
+         * bucket is made public, e.g. https://files.marvx.io/<bucket-id>/
+         */
+        'marvx' => [
+            'driver'     => 'marvx',
+            'base_uri'   => env('MARVX_API_URL', 'https://api.marvx.io/v1'),
+            'token'      => env('MARVX_TOKEN'),
+            'bucket'     => env('MARVX_BUCKET_ID'),
+            'public_url' => env('MARVX_PUBLIC_URL'),
+            'org_id'     => env('MARVX_ORG_ID'),
+            // file endpoint path; {bucket} is substituted. Overridable
+            // because the supplied docs covered buckets only.
+            'files_path' => env('MARVX_FILES_PATH', '/storage/buckets/{bucket}/files'),
+        ],
+
     ],
 
     /*

@@ -146,6 +146,16 @@ Route::namespace ('Admin')->prefix('admin')->name('admin.')->group(function () {
             Route::post('/assign/{id}', 'OptionGroupController@assign')->name('assign');
         });
 
+        // storage backend + S3 -> MarvX migration
+        Route::prefix('storage')->name('storage.')->group(function () {
+            Route::get('/', 'StorageController@index')->name('index');
+            Route::post('/test', 'StorageController@test')->name('test');
+            Route::post('/public', 'StorageController@makePublic')->name('public');
+            Route::post('/start', 'StorageController@start')->name('start');
+            Route::post('/batch', 'StorageController@batch')->name('batch');
+            Route::post('/cancel', 'StorageController@cancel')->name('cancel');
+        });
+
         // customer enquiries for bulk portions / party catering
         Route::prefix('special-request')->name('special.request.')->group(function () {
             Route::get('/', 'SpecialRequestController@index')->name('index');
