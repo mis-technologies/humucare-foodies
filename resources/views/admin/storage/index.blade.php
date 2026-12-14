@@ -75,6 +75,14 @@
                     Files already on MarvX are skipped, so you can safely run this again or resume after closing the tab.')
                 </p>
 
+                <div class="form-group" style="max-width:320px">
+                    <label class="form-control-label">@lang('Copy from')</label>
+                    <select class="form-control" id="sourceDisk">
+                        <option value="s3">@lang('AWS S3 bucket')</option>
+                        <option value="public">@lang('Local disk (public/)')</option>
+                    </select>
+                </div>
+
                 <button class="btn btn--primary btn-lg" id="migrateBtn" @disabled(!$ready)>
                     <i class="las la-exchange-alt"></i> @lang('Move all files to MarvX')
                 </button>
@@ -196,13 +204,14 @@
     }
 
     $('#migrateBtn').on('click', function () {
-        if (!confirm('Copy every file from AWS S3 to MarvX? Nothing is deleted from S3.')) { return; }
+        var src = $('#sourceDisk option:selected').text();
+        if (!confirm('Copy every file from ' + src + ' to MarvX? Nothing is deleted from the source.')) { return; }
         stopped = false;
         $(this).prop('disabled', true).html('<i class="las la-spinner la-spin"></i> Moving…');
         $('#cancelBtn').removeClass('d-none');
         $('#failList').empty();
 
-        $.post(startUrl, { _token: token })
+        $.post(startUrl, { _token: token, source: $('#sourceDisk').val() })
             .done(function (r) {
                 if (!r.ok) { notify('error', r.message || 'Could not start.'); reset(); return; }
                 migrationId = r.migration_id;

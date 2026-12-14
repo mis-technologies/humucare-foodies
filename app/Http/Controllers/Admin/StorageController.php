@@ -57,14 +57,16 @@ class StorageController extends Controller
     public function makePublic()
     {
         $client = new MarvxClient();
-        $bucket = $client->setBucketPublic($client->bucketId(), true);
+        $result = $client->setBucketPublic($client->bucketId(), true);
 
-        if (!$bucket) {
-            $notify[] = ['error', 'Could not change the bucket to public. Check the token has the storage:buckets scope.'];
+        if (!$result['ok']) {
+            $scope = $result['error']['required_scope'] ?? null;
+            $notify[] = ['error', 'Could not make the bucket public — ' . $result['error']['message']
+                . ($scope ? ' (needs scope: ' . $scope . ')' : '')];
             return back()->withNotify($notify);
         }
 
-        $notify[] = ['success', 'Bucket is public. Its address is ' . ($bucket['public_url'] ?? 'unknown')];
+        $notify[] = ['success', 'Bucket is public. Its address is ' . ($result['data']['public_url'] ?? 'unknown')];
         return back()->withNotify($notify);
     }
 
@@ -72,9 +74,14 @@ class StorageController extends Controller
      * Build the file list and open a run. Listing happens once, here, so each
      * later batch is a straight consume with no repeated bucket listing.
      */
-    public function start()
+    public function start(Request $request)
     {
         $client = new MarvxClient();
+
+        // Files can also be sitting on the local public/ disk — from before S3
+        // was switched on, or from a deploy that ran with the local driver — and
+        // an S3-only move would silently leave them behind.
+        $source = in_array($request->source, ['s3', 'public'], true) ? $request->source : 's3';
 
         if (!$client->isConfigured()) {
             return response()->json(['ok' => false, 'message' => 'MarvX is not configured yet.'], 422);
@@ -85,28 +92,52 @@ class StorageController extends Controller
         }
 
         try {
-            $keys = Storage::disk('s3')->allFiles();
+            $sourceKeys = Storage::disk($source)->allFiles();
         } catch (\Throwable $e) {
             return response()->json([
                 'ok'      => false,
-                'message' => 'Could not list the S3 bucket: ' . $e->getMessage(),
+                'message' => 'Could not list the ' . $source . ' source: ' . $e->getMessage(),
             ], 422);
         }
 
+        // List the destination once rather than asking "does this exist?" for
+        // every file. That is one API call per 1000 objects instead of one per
+        // object, which matters against the 600 requests a minute limit and
+        // makes a re-run after a partial migration cheap.
+        $alreadyThere = array_flip($client->allKeys());
+        $queue        = [];
+        $skipped      = 0;
+
+        foreach ($sourceKeys as $key) {
+            if (isset($alreadyThere[$key])) {
+                $skipped++;
+            } else {
+                $queue[] = $key;
+            }
+        }
+
         $migration = StorageMigration::create([
-            'status'      => 'running',
-            'source'      => 's3',
-            'destination' => 'marvx',
-            'total_files' => count($keys),
-            'queued_keys' => array_values($keys),
-            'failures'    => [],
-            'started_at'  => now(),
+            'status'        => 'running',
+            'source'        => $source,
+            'destination'   => 'marvx',
+            'total_files'   => count($sourceKeys),
+            'skipped_files' => $skipped,
+            'queued_keys'   => array_values($queue),
+            'failures'      => [],
+            'started_at'    => now(),
         ]);
+
+        if (empty($queue)) {
+            $migration->status      = 'completed';
+            $migration->finished_at = now();
+            $migration->save();
+        }
 
         return response()->json([
             'ok'           => true,
             'migration_id' => $migration->id,
             'total'        => $migration->total_files,
+            'already'      => $skipped,
         ]);
     }
 
@@ -126,13 +157,9 @@ class StorageController extends Controller
 
         foreach ($batch as $key) {
             try {
-                // Already there from an earlier run — count it, don't re-upload.
-                if ($client->fileExists($key)) {
-                    $migration->skipped_files++;
-                    continue;
-                }
-
-                $contents = Storage::disk('s3')->get($key);
+                // Nothing is checked for existence here: start() already diffed
+                // the two buckets, so everything in the queue is known missing.
+                $contents = Storage::disk($migration->source)->get($key);
                 $mime     = $this->guessMime($key);
                 $result   = $client->putFile($key, $contents, $mime);
 
@@ -157,7 +184,7 @@ class StorageController extends Controller
         $migration->failures = array_slice($failures, 0, 200);
 
         if (empty($queued)) {
-            $migration->status      = $migration->failed_files > 0 ? 'completed' : 'completed';
+            $migration->status      = 'completed';
             $migration->finished_at = now();
         }
 

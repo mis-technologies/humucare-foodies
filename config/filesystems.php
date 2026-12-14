@@ -67,9 +67,6 @@ return [
             'bucket'     => env('MARVX_BUCKET_ID'),
             'public_url' => env('MARVX_PUBLIC_URL'),
             'org_id'     => env('MARVX_ORG_ID'),
-            // file endpoint path; {bucket} is substituted. Overridable
-            // because the supplied docs covered buckets only.
-            'files_path' => env('MARVX_FILES_PATH', '/storage/buckets/{bucket}/files'),
         ],
 
     ],
