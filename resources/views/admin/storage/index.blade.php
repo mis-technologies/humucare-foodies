@@ -78,9 +78,15 @@
                 <div class="form-group" style="max-width:320px">
                     <label class="form-control-label">@lang('Copy from')</label>
                     <select class="form-control" id="sourceDisk">
-                        <option value="s3">@lang('AWS S3 bucket')</option>
+                        <option value="s3_public">@lang('AWS S3 — public URLs (no AWS keys needed)')</option>
+                        <option value="s3">@lang('AWS S3 — API (needs AWS keys)')</option>
                         <option value="public">@lang('Local disk (public/)')</option>
                     </select>
+                    <small class="text-muted d-block mt-1">
+                        @lang('The public option takes the file list from this database and downloads each file
+                        over the bucket\'s public address, so no AWS credentials are used. S3 refuses to list a
+                        bucket publicly even when its files are public, which is why the list comes from here.')
+                    </small>
                 </div>
 
                 <button class="btn btn--primary btn-lg" id="migrateBtn" @disabled(!$ready)>

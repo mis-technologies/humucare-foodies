@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\GeneralSetting;
 use App\Models\StorageMigration;
 use App\Services\Marvx\MarvxClient;
+use App\Services\Marvx\StorageKeyCollector;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 
@@ -82,7 +84,13 @@ class StorageController extends Controller
         // Files can also be sitting on the local public/ disk — from before S3
         // was switched on, or from a deploy that ran with the local driver — and
         // an S3-only move would silently leave them behind.
-        $source = in_array($request->source, ['s3', 'public'], true) ? $request->source : 's3';
+        // s3        — list and read through the S3 API (needs AWS credentials)
+        // s3_public  — take the key list from the database and download each
+        //              file over the bucket's public URL, so no AWS credentials
+        //              are involved. S3 denies public LISTING even on a public
+        //              bucket, which is why the database is the index here.
+        // public     — the local public/ disk
+        $source = in_array($request->source, ['s3', 's3_public', 'public'], true) ? $request->source : 's3';
 
         if (!$client->isConfigured()) {
             return response()->json(['ok' => false, 'message' => 'MarvX is not configured yet.'], 422);
@@ -93,11 +101,22 @@ class StorageController extends Controller
         }
 
         try {
-            $sourceKeys = Storage::disk($source)->allFiles();
+            $sourceKeys = $source === 's3_public'
+                ? (new StorageKeyCollector())->collect()
+                : Storage::disk($source)->allFiles();
         } catch (\Throwable $e) {
             return response()->json([
                 'ok'      => false,
                 'message' => 'Could not list the ' . $source . ' source: ' . $e->getMessage(),
+            ], 422);
+        }
+
+        if (empty($sourceKeys)) {
+            return response()->json([
+                'ok'      => false,
+                'message' => $source === 's3_public'
+                    ? 'No file keys found in the database, so there is nothing to copy.'
+                    : 'The source has no files.',
             ], 422);
         }
 
@@ -160,7 +179,7 @@ class StorageController extends Controller
             try {
                 // Nothing is checked for existence here: start() already diffed
                 // the two buckets, so everything in the queue is known missing.
-                $contents = Storage::disk($migration->source)->get($key);
+                $contents = $this->readSource($migration->source, $key);
                 $mime     = $this->guessMime($key);
                 $result   = $client->putFile($key, $contents, $mime);
 
@@ -265,6 +284,41 @@ class StorageController extends Controller
             : 'Switched back to AWS S3.'];
 
         return back()->withNotify($notify);
+    }
+
+    /**
+     * Read one object from whichever source the run is using.
+     *
+     * s3_public goes over plain HTTPS with no credentials, which works because
+     * the bucket serves objects publicly even though it refuses to list them.
+     */
+    protected function readSource(string $source, string $key): string
+    {
+        if ($source !== 's3_public') {
+            return Storage::disk($source)->get($key);
+        }
+
+        $base = rtrim((string) config('filesystems.disks.s3.url'), '/');
+
+        if ($base === '') {
+            throw new \RuntimeException('AWS_URL is not set, so the public address of the bucket is unknown.');
+        }
+
+        $response = Http::timeout(60)->get($base . '/' . ltrim($key, '/'));
+
+        if ($response->status() === 403) {
+            throw new \RuntimeException('403 from S3 — either this file does not exist or the bucket is not publicly readable.');
+        }
+
+        if ($response->status() === 404) {
+            throw new \RuntimeException('404 — the database references this file but it is not in the bucket.');
+        }
+
+        if (!$response->successful()) {
+            throw new \RuntimeException('HTTP ' . $response->status() . ' fetching the file from S3.');
+        }
+
+        return $response->body();
     }
 
     protected function progress(StorageMigration $m): array
