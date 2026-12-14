@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\GeneralSetting;
 use App\Models\StorageMigration;
 use App\Services\Marvx\MarvxClient;
 use Illuminate\Http\Request;
@@ -201,6 +202,69 @@ class StorageController extends Controller
         $migration->save();
 
         return response()->json($this->progress($migration));
+    }
+
+    /**
+     * Point the storefront at MarvX, or back at S3.
+     *
+     * Guarded rather than a bare toggle: switching to a store that has not got
+     * the files would break every image on the site, and the admin would only
+     * find out by looking at the storefront.
+     */
+    public function switchDriver(Request $request)
+    {
+        $target = $request->driver;
+
+        if (!in_array($target, ['s3', 'marvx'], true)) {
+            $notify[] = ['error', 'Unknown storage driver.'];
+            return back()->withNotify($notify);
+        }
+
+        if ($target === 'marvx') {
+            $client = new MarvxClient();
+
+            if (!$client->isConfigured()) {
+                $notify[] = ['error', 'MarvX is not configured yet, so the storefront cannot read from it.'];
+                return back()->withNotify($notify);
+            }
+
+            $probe = $client->probe();
+
+            if (!($probe['upload']['ok'] ?? false)) {
+                $notify[] = ['error', 'The MarvX connection test must pass before switching. ' . implode(' ', $probe['messages'])];
+                return back()->withNotify($notify);
+            }
+
+            if (!($probe['bucket_public'] ?? false)) {
+                $notify[] = ['error', 'The bucket is still private — its images would not load. Use "Make bucket public" first.'];
+                return back()->withNotify($notify);
+            }
+
+            // Refuse while a move is unfinished or finished with failures: those
+            // files only exist on S3, and switching would 404 them.
+            $run = StorageMigration::latest()->first();
+
+            if (!$run || $run->isRunning()) {
+                $notify[] = ['error', 'Finish moving the files to MarvX before switching the storefront over.'];
+                return back()->withNotify($notify);
+            }
+
+            if ($run->failed_files > 0 && !$request->force) {
+                $notify[] = ['error', $run->failed_files . ' file(s) failed to move and exist only on S3. '
+                    . 'Run the move again, or tick "switch anyway" if you accept those being missing.'];
+                return back()->withNotify($notify);
+            }
+        }
+
+        $general = GeneralSetting::first();
+        $general->storage_driver = $target;
+        $general->save();
+
+        $notify[] = ['success', $target === 'marvx'
+            ? 'The storefront is now serving files from MarvX.'
+            : 'Switched back to AWS S3.'];
+
+        return back()->withNotify($notify);
     }
 
     protected function progress(StorageMigration $m): array

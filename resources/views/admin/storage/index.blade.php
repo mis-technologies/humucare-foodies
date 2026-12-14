@@ -115,18 +115,60 @@
         <div class="card b-radius--10">
             <div class="card-header"><h5 class="mb-0">@lang('3. Serve files from MarvX')</h5></div>
             <div class="card-body">
+                @php
+                    $run        = $migration;
+                    $moveDone   = $run && !$run->isRunning();
+                    $hasFails   = $run && $run->failed_files > 0;
+                @endphp
+
                 @if ($onMarvx)
-                    <p class="mb-0 text-success">
+                    <p class="text-success">
                         <i class="las la-check-circle"></i>
-                        @lang('Already serving from MarvX.')
+                        <strong>@lang('The storefront is serving files from MarvX.')</strong>
+                    </p>
+                    <form action="{{ route('admin.storage.switch') }}" method="POST"
+                        onsubmit="return confirm('@lang('Point the storefront back at AWS S3?')')">
+                        @csrf
+                        <input type="hidden" name="driver" value="s3">
+                        <button class="btn btn--danger">
+                            <i class="las la-undo"></i> @lang('Switch back to AWS S3')
+                        </button>
+                    </form>
+                    <p class="text-muted mt-2 mb-0">
+                        <small>@lang('Files were copied, not moved, so everything is still on S3 and switching back is safe.')</small>
                     </p>
                 @else
                     <p class="text-muted">
-                        @lang('Once the move reports no failures, set this in your environment and redeploy. It is a deploy-time
-                        setting rather than a button because the running container reads it at boot, and a half-applied switch
-                        would leave some images pointing at a store that has not got them yet.')
+                        @lang('This takes effect immediately on every container — it is stored in the database, not in the
+                        environment, so no redeploy is needed and nothing can be left half-switched.')
                     </p>
-                    <pre class="p-3" style="background:#f6f6fb;border-radius:8px">FILESYSTEM_DRIVER=marvx</pre>
+
+                    @unless ($moveDone)
+                        <div class="alert alert-warning">
+                            <i class="las la-exclamation-triangle"></i>
+                            @lang('Finish step 2 first. Switching now would point the site at files that are not there yet.')
+                        </div>
+                    @endunless
+
+                    <form action="{{ route('admin.storage.switch') }}" method="POST"
+                        onsubmit="return confirm('@lang('Serve all images and files from MarvX from now on?')')">
+                        @csrf
+                        <input type="hidden" name="driver" value="marvx">
+
+                        @if ($hasFails)
+                            <div class="form-check mb-3">
+                                <input class="form-check-input" type="checkbox" name="force" value="1" id="forceSwitch">
+                                <label class="form-check-label" for="forceSwitch">
+                                    @lang('Switch anyway — I accept that') {{ $run->failed_files }}
+                                    @lang('file(s) that failed to move will be missing')
+                                </label>
+                            </div>
+                        @endif
+
+                        <button class="btn btn--success btn-lg" @disabled(!$ready || !$moveDone)>
+                            <i class="las la-exchange-alt"></i> @lang('Serve files from MarvX')
+                        </button>
+                    </form>
                 @endif
             </div>
         </div>

@@ -91,9 +91,34 @@ function getNumber($length = 8) {
  * public/ disk.
  */
 function storageDriver() {
-    $driver = config('filesystems.default');
+    static $resolved = false;
+    static $driver   = null;
 
-    return in_array($driver, ['s3', 'marvx'], true) ? $driver : null;
+    // Resolved once per request on purpose: getImage() calls this for every
+    // image on a listing page, and a settings query per image would be brutal.
+    if ($resolved) {
+        return $driver;
+    }
+
+    $resolved = true;
+    $choice   = config('filesystems.default');
+
+    // An admin switch in the database wins over the boot-time env value, so the
+    // storefront can be moved between stores without a redeploy — and so every
+    // container agrees, since they share the database but not their env.
+    try {
+        $setting = optional(GeneralSetting::first(['storage_driver']))->storage_driver;
+        if (filled($setting)) {
+            $choice = $setting;
+        }
+    } catch (\Throwable $e) {
+        // settings table missing (fresh install) or database down — fall back
+        // to the configured driver rather than breaking every page
+    }
+
+    $driver = in_array($choice, ['s3', 'marvx'], true) ? $choice : null;
+
+    return $driver;
 }
 
 /**

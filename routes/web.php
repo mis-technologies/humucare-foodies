@@ -154,6 +154,7 @@ Route::namespace ('Admin')->prefix('admin')->name('admin.')->group(function () {
             Route::post('/start', 'StorageController@start')->name('start');
             Route::post('/batch', 'StorageController@batch')->name('batch');
             Route::post('/cancel', 'StorageController@cancel')->name('cancel');
+            Route::post('/switch', 'StorageController@switchDriver')->name('switch');
         });
 
         // customer enquiries for bulk portions / party catering
